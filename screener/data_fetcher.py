@@ -18,6 +18,29 @@ from screener.yahoo_session import create_yfinance_ticker
 logger = logging.getLogger(__name__)
 
 
+def drop_unfinalized_tail(df: Optional[pd.DataFrame]) -> Optional[pd.DataFrame]:
+    """終値が未確定（NaN）の末尾行を取り除く。
+
+    Yahooファイナンスでは、直近営業日の終値が確定するまで Close が None の
+    行が返ることがある（早朝は前営業日分でも未確定なまま）。その行が残ると
+    最終行を基準にするテクニカル判定がすべて無効になり、スキャンが
+    「取得成功なのに全モード0件」になる（2026-12-02 朝スキャンで確認）。
+    末尾の NaN 行だけを落とし、途中の欠損行には触らない。
+    """
+    if df is None or df.empty or "Close" not in df.columns:
+        return df
+    valid = df["Close"].notna().to_numpy()
+    if valid.all():
+        return df
+    if not valid.any():
+        return df.iloc[0:0]
+    last = int(valid.nonzero()[0][-1])
+    dropped = len(df) - (last + 1)
+    if dropped > 0:
+        logger.info("終値未確定の末尾行を除外: %d 行", dropped)
+    return df.iloc[: last + 1]
+
+
 class DataFetcher:
     """Fetches stock historical data and info from Yahoo Finance with rate limiting."""
 
@@ -80,6 +103,7 @@ class DataFetcher:
             logger.info("代替データソースで取得成功: %s via %s", symbol, source)
 
         df = trim_history_df(df)
+        df = drop_unfinalized_tail(df)
         if df is not None and len(df) < MIN_HISTORY_ROWS:
             logger.warning(
                 "履歴行数が不足 (%s: %d rows, need %d)",
